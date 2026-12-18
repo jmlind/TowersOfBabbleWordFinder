@@ -19,7 +19,26 @@ from wordfinder.solver import find_exact_word_combinations
 from wordfinder.ui_app import build_nicegui_app
 
 
+def run_server() -> None:
+    from nicegui import app
+
+    ui = build_nicegui_app()
+    app.on_startup(start_autoload_in_background)
+    ui.run(
+        title="Towers of Babble — Word Finder",
+        host="0.0.0.0",
+        port=8080,
+        reload=False,
+        native=False,
+        show=False,
+        show_welcome_message=False,
+    )
+
+
 def main() -> None:
+    if "--server" in sys.argv:
+        run_server()
+        return
     unblock_bundled_dlls()
     from nicegui import app
 
