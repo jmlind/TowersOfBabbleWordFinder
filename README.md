@@ -10,15 +10,24 @@ This is a word finder inspired by similar programs for Scrabble, but specificall
 - Save favorite words and find them easily
 
 ## Compiling
-In releases you will find a zip file containing an exe, but if you would like to compile it yourself you are welcome to do so. I compiled it using PyInstaller with the following command:
+In releases you will find the exe, but if you would like to compile it yourself you are welcome to do so. The program is written in Rust. Install Rust from https://rustup.rs, then run this in the repository folder:
 ```
-py -m PyInstaller --onedir --windowed --clean --noconfirm --noupx --icon=icon.ico --add-data "outfit_font.ttf;." TowersOfBabbleWordFinder.py
+cargo build --release
 ```
-If you do not have the dependicies you will need to install a few libraries, here is a command:
+The program is made at `target/release/TowersOfBabbleWordFinder.exe` (no `.exe` on Linux and macOS). It is a single file: the word data in `game_data`, the font and the icon are built into it, so you do not need to copy any other files next to it. A `game_data` folder placed next to the exe is still used first, if one is there.
+
+On Windows, build with the default MSVC toolchain: it links everything into the exe. (A build for the `x86_64-pc-windows-gnu` target also needs `WebView2Loader.dll` next to the exe.) The window uses Microsoft Edge WebView2, which is part of Windows 10 and 11. On Linux, building the window needs the WebKitGTK development packages (for example `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev` on Debian and Ubuntu).
+
+Build options:
+- `cargo build --release --no-default-features --features embed-data` builds without the window. It always runs as a web server (see below) and needs no WebView or GTK.
+- Leave out `embed-data` (`--no-default-features --features desktop`) for a smaller exe that reads the word data only from the `game_data` folder or the linked game folder.
+
+## Web server mode
+Run the program with `--server` to use it from a browser, for example from a phone on the same network:
 ```
-py -m pip install nicegui pywebview numpy pyinstaller
+TowersOfBabbleWordFinder.exe --server
 ```
-After building it you would need to move the folder `game_data` into the newly created folder inside `\dist\TowersOfBabbleWordFinder` if you do not want to link the program directly to the game files.
+It listens on `0.0.0.0:8080`. Set the `HOST` and `PORT` environment variables to change that.
 
 ## Open Source
 This is my first time publishing a repository publically and I am still in the process of learning. If you see anything wrong you are welcome to suggest/edit. I want this to be open source and I am very open to new features and bug fixes. The only thing is that I want it to match my design goals for the program, which are:
