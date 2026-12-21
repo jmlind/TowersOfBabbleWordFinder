@@ -1,7 +1,6 @@
-//! App folders, user_data.json persistence, embedded game data and file validators.
+//! App folders, embedded game data and file validators.
 
-use crate::config::{normalize_dictionary_url, DEFAULT_DICTIONARY_URL};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -71,27 +70,6 @@ pub fn cached_semantic_documents() -> Vec<(PathBuf, Value)> {
         .collect()
 }
 
-fn dir_is_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".write_test_{}", std::process::id()));
-    match std::fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-pub fn user_data_path() -> PathBuf {
-    let app = app_directory();
-    if dir_is_writable(&app) { app.join("user_data.json") } else { home_dir().join("user_data.json") }
-}
-
-pub fn legacy_favorites_path() -> PathBuf {
-    let c = app_directory().join("favorites.txt");
-    if c.is_file() { c } else { home_dir().join("favorites.txt") }
-}
-
 pub fn blacklist_path() -> PathBuf {
     for root in data_search_roots() {
         let c = root.join("blacklist.txt");
@@ -104,88 +82,6 @@ pub fn blacklist_path() -> PathBuf {
 
 pub fn parse_word_list(contents: &str) -> HashSet<String> {
     contents.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect()
-}
-
-fn sorted_words(raw: &[Value]) -> Vec<String> {
-    let set: HashSet<String> = raw
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|w| w.trim().to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut v: Vec<String> = set.into_iter().collect();
-    v.sort();
-    v
-}
-
-pub fn default_user_data() -> Map<String, Value> {
-    let v = json!({
-        "version": 1,
-        "favorites": [],
-        "used_words": [],
-        "dictionary_url": DEFAULT_DICTIONARY_URL,
-        "game_folder": "",
-    });
-    v.as_object().cloned().unwrap()
-}
-
-pub fn normalize_user_data(data: Value) -> Result<Map<String, Value>, String> {
-    let Value::Object(mut obj) = data else { return Err("User data must be a JSON object.".into()) };
-    let Some(favorites) = obj.get("favorites") else {
-        return Err("User data must include a 'favorites' list.".into());
-    };
-    let Value::Array(favs) = favorites else { return Err("'favorites' must be a list of words.".into()) };
-    if favs.iter().any(|w| !w.is_string()) {
-        return Err("'favorites' must be a list of words.".into());
-    }
-    let favs = sorted_words(favs);
-    let used = match obj.get("used_words") {
-        None => Vec::new(),
-        Some(Value::Array(u)) if u.iter().all(Value::is_string) => sorted_words(u),
-        Some(_) => return Err("'used_words' must be a list of words.".into()),
-    };
-    if !obj.contains_key("version") {
-        obj.insert("version".into(), json!(1));
-    }
-    obj.insert("favorites".into(), json!(favs));
-    obj.insert("used_words".into(), json!(used));
-    let url = obj.get("dictionary_url").map(|v| v.as_str().map(str::to_string));
-    let url = match url {
-        None => DEFAULT_DICTIONARY_URL.to_string(),
-        Some(s) => normalize_dictionary_url(s.as_deref()),
-    };
-    obj.insert("dictionary_url".into(), json!(url));
-    let folder = match obj.get("game_folder") {
-        Some(Value::String(s)) => crate::extractor::clean_folder_path(s),
-        _ => String::new(),
-    };
-    obj.insert("game_folder".into(), json!(folder));
-    Ok(obj)
-}
-
-pub fn load_user_data(path: &Path) -> Result<Map<String, Value>, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    normalize_user_data(v)
-}
-
-pub fn save_user_data(path: &Path, data: &Map<String, Value>) -> Result<u64, String> {
-    let mut text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    text.push('\n');
-    std::fs::write(path, text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(text.len() as u64)
-}
-
-pub fn read_saved_game_folder() -> String {
-    let p = user_data_path();
-    if !p.is_file() {
-        return String::new();
-    }
-    load_user_data(&p)
-        .ok()
-        .and_then(|d| d.get("game_folder").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_default()
 }
 
 /// Number of units in a units JSON; errors when it holds no words (or no cursed towers).

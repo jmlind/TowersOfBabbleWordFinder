@@ -280,3 +280,5 @@ details.more[open] > summary::before { content: "▾"; }
   .card-actions { order: 3; margin-left: auto; padding-top: 0; }
   .dlg { padding: 12px; }
 }
+.break-all { word-break: break-all; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: #EEEEEE; padding: 0 3px; border-radius: 3px; }

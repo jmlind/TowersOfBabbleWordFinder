@@ -10,24 +10,25 @@ This is a word finder inspired by similar programs for Scrabble, but specificall
 - Save favorite words and find them easily
 
 ## Compiling
-In releases you will find the exe, but if you would like to compile it yourself you are welcome to do so. The program is written in Rust. Install Rust from https://rustup.rs, then run this in the repository folder:
+The program is a small web server written in Rust. Install Rust from https://rustup.rs, then run this in the repository folder:
 ```
 cargo build --release
 ```
-The program is made at `target/release/TowersOfBabbleWordFinder.exe` (no `.exe` on Linux and macOS). It is a single file: the word data in `game_data`, the font and the icon are built into it, so you do not need to copy any other files next to it. A `game_data` folder placed next to the exe is still used first, if one is there.
+The program is made at `target/release/TowersOfBabbleWordFinder`. It is a single file: the word data in `game_data`, the page, the font and the icon are built into it, so you do not need to copy any other files next to it. A `game_data` folder placed next to the program is still used first, if one is there.
 
-On Windows, build with the default MSVC toolchain: it links everything into the exe. (A build for the `x86_64-pc-windows-gnu` target also needs `WebView2Loader.dll` next to the exe.) The window uses Microsoft Edge WebView2, which is part of Windows 10 and 11. On Linux, building the window needs the WebKitGTK development packages (for example `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev` on Debian and Ubuntu).
+Leave out `embed-data` (`cargo build --release --no-default-features`) for a smaller program that reads the word data only from the `game_data` folder or the game folder.
 
-Build options:
-- `cargo build --release --no-default-features --features embed-data` builds without the window. It always runs as a web server (see below) and needs no WebView or GTK.
-- Leave out `embed-data` (`--no-default-features --features desktop`) for a smaller exe that reads the word data only from the `game_data` folder or the linked game folder.
-
-## Web server mode
-Run the program with `--server` to use it from a browser, for example from a phone on the same network:
+## Running
 ```
-TowersOfBabbleWordFinder.exe --server
+TowersOfBabbleWordFinder [--game-folder <path>] [--host <addr>] [--port <n>]
 ```
-It listens on `0.0.0.0:8080`. Set the `HOST` and `PORT` environment variables to change that.
+Then open `http://localhost:8080/` in a browser, or the server's address from a phone on the same network.
+
+- `--host` / `HOST`: address to listen on (default `0.0.0.0`).
+- `--port` / `PORT`: port to listen on (default `8080`).
+- `--game-folder` / `GAME_FOLDER`: Towers of Babble install folder. When set, the server reads units.json, blacklist.txt, cursed towers, semantic bonuses and letter upgrades from the game, and marks words from the in-game dictionary as used. If the folder cannot be loaded, the server uses the bundled `game_data`.
+
+Favorites, used words, quests and the dictionary link are saved in each browser (localStorage). The server keeps no user data. Files loaded from the options menu and letter upgrades apply to everyone using the server.
 
 ## Open Source
 This is my first time publishing a repository publically and I am still in the process of learning. If you see anything wrong you are welcome to suggest/edit. I want this to be open source and I am very open to new features and bug fixes. The only thing is that I want it to match my design goals for the program, which are:

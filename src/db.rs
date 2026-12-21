@@ -305,18 +305,15 @@ fn parse_json(bytes: &[u8]) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
-/// Load the linked game folder, else game_data files (on disk, then built in).
+/// Load the game folder (when given), else game_data files (on disk, then built in).
 /// Returns (database, description of what loaded).
-pub fn autoload(use_linked_game_folder: bool, active: &ActiveUpgrades) -> (Database, Option<String>) {
-    if use_linked_game_folder {
-        let saved = storage::read_saved_game_folder();
-        if !saved.is_empty() {
-            let mut db = Database::new();
-            db.active_upgrades = active.clone();
-            match db.load_from_game_folder(&saved) {
-                Ok(root) => return (db, Some(format!("game folder ({root})"))),
-                Err(e) => eprintln!("Could not load from linked game folder '{saved}': {e}"),
-            }
+pub fn autoload(game_folder: &str, active: &ActiveUpgrades) -> (Database, Option<String>) {
+    if !game_folder.is_empty() {
+        let mut db = Database::new();
+        db.active_upgrades = active.clone();
+        match db.load_from_game_folder(game_folder) {
+            Ok(root) => return (db, Some(format!("game folder ({root})"))),
+            Err(e) => eprintln!("Could not load from game folder '{game_folder}': {e}"),
         }
     }
     let mut db = Database::new();

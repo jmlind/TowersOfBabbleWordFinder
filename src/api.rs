@@ -1,13 +1,14 @@
-//! JSON API used by the web page: search, word details, favorites, quests, upgrades and files.
+//! JSON API used by the web page: search, word details, upgrades and files.
+//! Favorites, used words and quests live in the browser and come with each request.
 
-use crate::app::{App, CleverResult, User};
+use crate::app::{App, CleverResult, User, UserReq};
 use crate::config::{
     self, clean_rack, difficulty_color, fmt_f, fmt_num, format_crit_summary, format_file_size, harvester as hd,
     html_escape, pretty_name, resource_colors, stat_bit, tower as td, STAT_FILTERS,
 };
 use crate::db::Database;
 use crate::quests::{
-    self, active_word_quests, boost_text, boosts_for, quest_kind, test_word, QuestCtx, QuestKind, QuestSlot, SLOT_COLORS,
+    self, active_word_quests, boost_text, boosts_for, quest_kind, test_word, QuestCtx, QuestKind, SLOT_COLORS,
     SLOT_NAMES, SLOT_TAGS,
 };
 use crate::search::{self, SearchParams};
@@ -64,11 +65,13 @@ pub struct SearchRequest {
     pub stats: Vec<String>,
     pub limit: Option<usize>,
     pub group_limits: HashMap<String, usize>,
+    pub user: UserReq,
 }
 
 impl SearchRequest {
     /// Cache key without the paging fields.
-    fn key(&self) -> String {
+    fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
         let mut c = self.clone();
         c.limit = None;
         c.group_limits.clear();
@@ -76,11 +79,15 @@ impl SearchRequest {
         kinds.sort();
         let mut stats = c.stats.clone();
         stats.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
         format!(
             "{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}|{:?}",
             c.letters, c.contains, c.in_order, c.exact, c.starts, c.ends, c.min_len, c.max_len, c.effects,
             c.effect_any, c.two_letter, kinds, c.favorites_only, c.used_only, c.hide_used, c.clever, stats
         )
+        .hash(&mut h);
+        format!("{:?}", c.user).hash(&mut h);
+        h.finish()
     }
 }
 
@@ -232,8 +239,8 @@ pub fn search(app: &App, req: &SearchRequest) -> Value {
     if app.loading.load(Ordering::SeqCst) {
         return json!({"loading": true});
     }
-    let user = app.user.lock().unwrap();
     let db = app.db.read().unwrap();
+    let user = User::from_req(&req.user, db.last_synced_dictionary_words.as_ref(), app.mystery());
     let all = &db.all;
     let letters = req.letters.as_str();
     let has_rack = !clean_rack(letters).is_empty();
@@ -246,19 +253,23 @@ pub fn search(app: &App, req: &SearchRequest) -> Value {
     let empty_counts: Map<String, Value> = STAT_FILTERS.iter().map(|s| (s.0.to_string(), json!(0))).collect();
 
     if db.units.is_empty() {
-        return json!({
+        let mut out = json!({
             "count_text": if req.clever { "0 combinations found" } else { "0 words loaded" },
             "stat_counts": empty_counts, "quest_counts": [null, null, null], "banner": null,
             "mystery": mystery_view(app, &user, &HashSet::new()), "kind": "empty",
             "empty": ["No matching words found.", "Type letters above and click FIND WORDS, or adjust your filters."],
         });
+        add_user_view(&mut out, &user);
+        return out;
     }
     if req.clever && !has_rack {
-        return json!({
+        let mut out = json!({
             "count_text": "0 combinations found", "stat_counts": empty_counts, "quest_counts": [null, null, null],
             "banner": null, "mystery": mystery_view(app, &user, &HashSet::new()), "kind": "empty",
             "empty": ["No combinations found.", "Enter available letters and click FIND WORDS."],
         });
+        add_user_view(&mut out, &user);
+        return out;
     }
 
     let base_sort_by: &str = if matches!(req.sort_mode.as_str(), "alphabetical" | "length" | "dps") {
@@ -370,9 +381,10 @@ pub fn search(app: &App, req: &SearchRequest) -> Value {
     let mut out = json!({
         "stat_counts": stat_counts, "quest_counts": quest_counts, "banner": banner, "mystery": mystery,
     });
+    add_user_view(&mut out, &user);
 
     if req.clever {
-        let key = format!("{}|{}|{}|{}", db.revision, user.generation, req.key(), if quest_filtered { "q" } else { "" });
+        let key = req.key() ^ db.revision.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ quest_filtered as u64;
         let cached = app.clever_cache.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, v)| Arc::clone(v));
         let result = match cached {
             Some(r) => r,
@@ -532,9 +544,9 @@ fn sort_combined(all: &[UnitRecord], results: &mut [usize], base: &[usize], keys
 }
 
 /// Expanded card details plus semantic bonuses for one word.
-pub fn word_details(app: &App, word: &str) -> Value {
-    let user = app.user.lock().unwrap();
+pub fn word_details(app: &App, word: &str, user: &UserReq) -> Value {
     let db = app.db.read().unwrap();
+    let user = User::from_req(user, db.last_synced_dictionary_words.as_ref(), app.mystery());
     let Some(rec) = db.unit(word) else { return json!({"error": "Unknown word."}) };
     let ctx = Ctx {
         db: &db,
@@ -652,7 +664,6 @@ pub fn word_details(app: &App, word: &str) -> Value {
 }
 
 pub fn file_status(app: &App) -> Value {
-    let user = app.user.lock().unwrap();
     let db = app.db.read().unwrap();
     let st = |ok: bool, size: Option<u64>| match (ok, size) {
         (true, Some(s)) => json!({"text": format_file_size(s), "ok": true}),
@@ -664,8 +675,18 @@ pub fn file_status(app: &App) -> Value {
         "blacklist": st(db.blacklist_loaded, db.blacklist_size),
         "semantic": st(db.semantic.as_ref().is_some_and(|s| s.loaded()), db.semantic_size),
         "upgrades": st(db.upgrades.is_some(), db.upgrades_size),
-        "user_data": st(user.loaded, user.size),
     })
+}
+
+/// The browser's data after checks: quest slots, boosts and whether used words are known.
+fn add_user_view(out: &mut Value, user: &User) {
+    out["used_available"] = json!(user.has_used_words());
+    out["quests"] = quest_slots_view(user);
+    out["boosts"] = json!(user
+        .boosts
+        .iter()
+        .map(|b| json!({"key": b.key, "value": b.value, "text": boost_text(&b.key, b.value)}))
+        .collect::<Vec<_>>());
 }
 
 fn quest_slots_view(user: &User) -> Value {
@@ -719,23 +740,16 @@ pub fn state(app: &App) -> Value {
     let loading = app.loading.load(Ordering::SeqCst);
     let files = file_status(app);
     let ups = upgrades_view(app);
-    let user = app.user.lock().unwrap();
     let db = app.db.read().unwrap();
+    let linked = !db.linked_game_folder.is_empty();
     json!({
         "loading": loading,
         "has_units": !db.units.is_empty(),
         "max_len": db.max_len,
         "files": files,
-        "linked": !db.linked_game_folder.is_empty(),
-        "game_folder": user.game_folder,
-        "dictionary_url": user.dictionary_url,
-        "desktop": app.desktop,
-        "used_available": user.has_used_words(),
-        "fav_total": user.favorites.len(),
-        "quests": quest_slots_view(&user),
-        "boosts": user.boosts.iter().map(|b| json!({"key": b.key, "value": b.value, "text": boost_text(&b.key, b.value)})).collect::<Vec<_>>(),
-        "quest_only": user.quest_only,
-        "quest_collapsed": user.quest_collapsed,
+        "linked": linked,
+        "game_folder": if linked { db.linked_game_folder.clone() } else { app.game_folder.clone() },
+        "synced_words": db.last_synced_dictionary_words.as_ref().map(|w| w.len()),
         "upgrades": ups,
     })
 }
@@ -759,79 +773,6 @@ pub fn meta() -> Value {
 
 // ---- Mutations ----
 
-pub fn toggle_favorite(app: &App, word: &str) -> Value {
-    let w = word.trim().to_lowercase();
-    if w.is_empty() {
-        return json!({"error": "No word."});
-    }
-    let mut u = app.user.lock().unwrap();
-    let is_fav = if u.favorites.remove(&w) {
-        false
-    } else {
-        u.favorites.insert(w.clone());
-        true
-    };
-    match u.save() {
-        Ok(()) => json!({"fav": is_fav}),
-        Err(e) => {
-            u.loaded = false;
-            json!({"fav": is_fav, "error": format!("Could not save user data: {e}")})
-        }
-    }
-}
-
-pub fn use_word(app: &App, word: &str) -> Value {
-    let w = word.trim().to_lowercase();
-    let mut u = app.user.lock().unwrap();
-    if !w.is_empty() {
-        u.used.insert(w);
-        if let Err(e) = u.save() {
-            return json!({"used_available": u.has_used_words(), "error": format!("Could not save used word to user data: {e}")});
-        }
-    }
-    json!({"used_available": u.has_used_words()})
-}
-
-pub fn set_dictionary(app: &App, raw: &str) -> Value {
-    let url = config::normalize_dictionary_url(Some(raw));
-    let mut u = app.user.lock().unwrap();
-    u.dictionary_url = url.clone();
-    match u.save() {
-        Ok(()) => json!({"url": url}),
-        Err(e) => json!({"url": url, "error": format!("Could not save dictionary link: {e}")}),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct QuestUpdate {
-    pub quests: Vec<Value>,
-    #[serde(default)]
-    pub boosts: Value,
-    #[serde(default)]
-    pub quest_only: bool,
-    #[serde(default)]
-    pub collapsed: bool,
-}
-
-pub fn set_quests(app: &App, upd: QuestUpdate) -> Value {
-    let defs = app.mystery();
-    let mut u = app.user.lock().unwrap();
-    let mut quests: Vec<QuestSlot> = upd.quests.iter().take(3).enumerate().map(|(i, q)| QuestSlot::from_json(q, i)).collect();
-    quests.resize(3, QuestSlot::default());
-    u.quests = quests;
-    u.boosts = quests::normalize_boosts(Some(&upd.boosts));
-    u.quest_only = upd.quest_only;
-    u.quest_collapsed = upd.collapsed;
-    u.update_mystery(defs);
-    let err = u.save().err();
-    drop(u);
-    let mut st = state(app);
-    if let Some(e) = err {
-        st["error"] = json!(format!("Could not save quests: {e}"));
-    }
-    st
-}
-
 pub fn set_upgrades(app: &App, sel: &Map<String, Value>) -> Value {
     let mut next: Vec<(char, String, i64)> = Vec::new();
     for (raw, v) in sel {
@@ -851,68 +792,6 @@ pub fn set_upgrades(app: &App, sel: &Map<String, Value>) -> Value {
 fn parse_sel(v: &Value) -> Option<(String, i64)> {
     let a = v.as_array()?;
     Some((a.first()?.as_str()?.to_string(), a.get(1)?.as_i64()?))
-}
-
-fn linked_message(app: &App) -> String {
-    let db = app.db.read().unwrap();
-    let u = app.user.lock().unwrap();
-    let cursed = db.extra_records().iter().filter(|r| r.is_cursed).count();
-    let synced = if db.last_synced_dictionary_words.is_some() {
-        format!(", {} dictionary words synced", quests::thousands(u.used.len() as i64))
-    } else {
-        String::new()
-    };
-    format!(
-        "Linked game folder: {} units, {} cursed towers, {} blacklisted{synced}",
-        quests::thousands(db.units.len() as i64),
-        quests::thousands(cursed as i64),
-        quests::thousands(db.blacklisted.len() as i64)
-    )
-}
-
-pub fn link_game_folder(app: &App, raw: &str) -> Value {
-    let candidate = crate::extractor::clean_folder_path(raw);
-    if candidate.is_empty() {
-        return json!({"warning": "Enter or browse to the Towers of Babble folder first."});
-    }
-    let mut new_db = Database::new();
-    new_db.active_upgrades = app.active_upgrades();
-    let root = match new_db.load_from_game_folder(&candidate) {
-        Ok(r) => r,
-        Err(e) => return json!({"error": format!("Could not link game folder: {e}")}),
-    };
-    let synced = new_db.last_synced_dictionary_words.clone();
-    *app.db.write().unwrap() = new_db;
-    app.clever_cache.lock().unwrap().clear();
-    let err = {
-        let mut u = app.user.lock().unwrap();
-        u.game_folder = root;
-        if let Some(words) = synced {
-            u.used = words;
-        }
-        u.save().err()
-    };
-    app.apply_selections();
-    let mut out = json!({"message": linked_message(app)});
-    if let Some(e) = err {
-        out["error"] = json!(format!("Could not save linked game folder: {e}"));
-    }
-    out
-}
-
-pub fn unlink_game_folder(app: &App) -> Value {
-    let err = {
-        let mut u = app.user.lock().unwrap();
-        u.game_folder.clear();
-        u.save().err()
-    };
-    app.reload(false);
-    app.apply_selections();
-    let mut out = json!({"message": "Unlinked game folder (using local game_data folder)"});
-    if let Some(e) = err {
-        out["error"] = json!(format!("Could not clear linked game folder: {e}"));
-    }
-    out
 }
 
 fn parse_upload_json(raw: &[u8]) -> Result<Value, String> {
@@ -976,35 +855,6 @@ pub fn upload(app: &App, key: &str, name: &str, raw: &[u8]) -> Value {
                 cat.buff_types.len()
             ))
         }
-        "user_data" => {
-            let data = storage::normalize_user_data(parse_upload_json(raw)?)?;
-            let folder = {
-                let mut u = app.user.lock().unwrap();
-                u.data = data;
-                u.sync_from_data();
-                u.size = size;
-                u.loaded = true;
-                u.update_mystery(app.mystery());
-                u.game_folder.clone()
-            };
-            if !folder.is_empty() {
-                let mut new_db = Database::new();
-                new_db.active_upgrades = app.active_upgrades();
-                if new_db.load_from_game_folder(&folder).is_ok() {
-                    let synced = new_db.last_synced_dictionary_words.clone();
-                    *app.db.write().unwrap() = new_db;
-                    if let Some(words) = synced {
-                        app.user.lock().unwrap().used = words;
-                    }
-                }
-            }
-            let u = app.user.lock().unwrap();
-            Ok(format!(
-                "Loaded user data with {} favorites and {} used words from {name}",
-                quests::thousands(u.favorites.len() as i64),
-                quests::thousands(u.used.len() as i64)
-            ))
-        }
         _ => Err("Unknown file type.".into()),
     })();
     app.clever_cache.lock().unwrap().clear();
@@ -1020,7 +870,6 @@ pub fn upload(app: &App, key: &str, name: &str, raw: &[u8]) -> Value {
                 "blacklist" => "blacklist",
                 "semantic" => "semantic JSON",
                 "upgrades" => "upgrades JSON",
-                "user_data" => "user data JSON",
                 _ => "file",
             };
             json!({"error": format!("Could not load {label}: {e}"), "failed": key})

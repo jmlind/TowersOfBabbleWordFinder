@@ -101,10 +101,6 @@ fn handle(app: &Arc<App>, mut req: Request) {
         (Method::Get, "/favicon.ico") => send(req, 200, "image/x-icon", ICON.to_vec(), true),
         (Method::Get, "/api/meta") => send_json(req, &api::meta()),
         (Method::Get, "/api/state") => send_json(req, &api::state(app)),
-        (Method::Get, "/api/word") => {
-            let v = api::word_details(app, param(&params, "w"));
-            send_json(req, &v)
-        }
         (Method::Post, p) if p.starts_with("/api/") => {
             if p == "/api/upload" {
                 let key = param(&params, "key").to_string();
@@ -119,76 +115,25 @@ fn handle(app: &Arc<App>, mut req: Request) {
                 Ok(b) => b,
                 Err(e) => return send_json(req, &json!({"error": format!("Bad request: {e}")})),
             };
-            let s = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let v = match p {
                 "/api/search" => match serde_json::from_value::<api::SearchRequest>(body.clone()) {
                     Ok(r) => api::search(app, &r),
                     Err(e) => json!({"error": format!("Bad search: {e}")}),
                 },
-                "/api/favorite" => api::toggle_favorite(app, &s("w")),
-                "/api/use" => api::use_word(app, &s("w")),
-                "/api/dictionary" => api::set_dictionary(app, &s("url")),
-                "/api/quests" => match serde_json::from_value::<api::QuestUpdate>(body.clone()) {
-                    Ok(u) => api::set_quests(app, u),
-                    Err(e) => json!({"error": format!("Bad quests: {e}")}),
-                },
+                "/api/word" => {
+                    let w = body.get("w").and_then(Value::as_str).unwrap_or("");
+                    let user = body.get("user").cloned().map(serde_json::from_value).and_then(Result::ok).unwrap_or_default();
+                    api::word_details(app, w, &user)
+                }
                 "/api/upgrades" => match body.get("selections").and_then(Value::as_object) {
                     Some(sel) => api::set_upgrades(app, sel),
                     None => api::set_upgrades(app, &serde_json::Map::new()),
                 },
-                "/api/link" => api::link_game_folder(app, &s("folder")),
-                "/api/unlink" => api::unlink_game_folder(app),
-                "/api/browse" => browse(app),
-                "/api/open" => open_url(&s("url")),
                 _ => return send(req, 404, "text/plain", b"Not found".to_vec(), false),
             };
             send_json(req, &v)
         }
         _ => send(req, 404, "text/plain", b"Not found".to_vec(), false),
-    }
-}
-
-#[cfg(feature = "desktop")]
-fn browse(app: &Arc<App>) -> Value {
-    if !app.desktop {
-        return json!({"warning": "Folder browsing is only available in the desktop app. Paste the folder path instead."});
-    }
-    let start = app.user.lock().unwrap().game_folder.clone();
-    let mut dlg = rfd::FileDialog::new().set_title("Select the Towers of Babble game folder");
-    if !start.is_empty() && std::path::Path::new(&start).is_dir() {
-        dlg = dlg.set_directory(&start);
-    }
-    match dlg.pick_folder() {
-        Some(folder) => {
-            let folder = folder.to_string_lossy().into_owned();
-            let mut v = api::link_game_folder(app, &folder);
-            v["folder"] = json!(crate::extractor::clean_folder_path(&folder));
-            v
-        }
-        None => json!({"cancelled": true}),
-    }
-}
-
-#[cfg(not(feature = "desktop"))]
-fn browse(_app: &Arc<App>) -> Value {
-    json!({"warning": "Folder browsing is only available in the desktop app. Paste the folder path instead."})
-}
-
-/// Open a link in the system browser (desktop window only; the page uses normal links otherwise).
-fn open_url(url: &str) -> Value {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return json!({"error": "Only web links can be opened."});
-    }
-    #[cfg(feature = "desktop")]
-    {
-        if let Err(e) = open::that_detached(url) {
-            return json!({"error": format!("Could not open link: {e}")});
-        }
-        json!({"ok": true})
-    }
-    #[cfg(not(feature = "desktop"))]
-    {
-        json!({"error": "Links open in the browser."})
     }
 }
 

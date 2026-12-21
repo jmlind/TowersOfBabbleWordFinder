@@ -1,10 +1,12 @@
 "use strict";
-// Towers of Babble Word Finder: page logic. The server holds the word data and user data;
-// this page holds the form and view state and renders what /api/search returns.
+// Towers of Babble Word Finder: page logic. The server holds the word data.
+// This page keeps favorites, used words, quests and the dictionary link in localStorage,
+// sends them with each search, and renders what /api/search returns.
 
 const PAGE_SIZE = 200;
 const SEMANTIC_PAGE_SIZE = 60;
 const VIEW_STATE_KEY = "babble_view_state";
+const USER_KEY = "babble_user";
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const HIDDEN_STAT_FILTERS = new Set(["dps"]);
 const STAT_FILTER_TOOLTIPS = { dps: "Not a stat found in the game — an approximation based on Damage, Attack Speed, and Crit." };
@@ -12,7 +14,7 @@ const KIND_COLORS = { TOWER: "#C84300", HARVESTER: "#1B702D", MOD: "#BE2F7F" };
 const RESOURCE_COLORS = { ore: "#303030", wood: "#2E7D32", crystal: "#1565C0" };
 const FILE_LABELS = {
   units: "UNITS JSON", cursed: "CURSED WORDS JSON", blacklist: "BLACKLIST TXT",
-  semantic: "SEMANTIC JSON", upgrades: "UPGRADES JSON", user_data: "USER DATA JSON",
+  semantic: "SEMANTIC JSON", upgrades: "UPGRADES JSON",
 };
 const FILE_LOADERS = [
   ["units", "UNITS JSON", "The file that contains most of the games words and their stats. This is found inside the game files in Towers of Babble\\TowersOfBabble_Data\\StreamingAssets.", ".json"],
@@ -20,7 +22,6 @@ const FILE_LOADERS = [
   ["blacklist", "BLACKLIST TXT", "The file that contains the words the developer has blacklisted and therefore do not exist inside the game. This is found inside the game files in Towers of Babble\\TowersOfBabble_Data\\StreamingAssets. (optional, but will show invalid words in search result)", ".txt"],
   ["semantic", "SEMANTIC JSON", "Contains semantic bonus pairings between mods and towers/harvesters. Extracted automatically from resources.assets when linking the game folder, or loaded from game_data/semantic.json offline. (optional)", ".json"],
   ["upgrades", "UPGRADES JSON", "Contains per-letter upgrade types, tiers, and stat bonuses. Extracted automatically from balance.json and Assembly-CSharp.dll when linking the game folder, or loaded from game_data/upgrades.json offline. (optional)", ".json"],
-  ["user_data", "USER DATA JSON", "A file for storing your data. Currently stores favorite words, used words and custom settings (such as your dictionary link). Should be missing if this is the first time you have opened the program, will be made when you favorite/use a word or save settings.", ".json"],
 ];
 const FIELD_HELP = {
   contains: "Letters the word must include. Wildcards:\n?  = exactly one letter (e.g., ??? = three letters)\n*  = any number of letters, or none (** is the same as *)\n\nQ??A = 4-letter words with a Q and an A\nQ*A = words of any length with a Q and an A\nQ??A* = 4 or more letters, with a Q and an A\n\nIN ORDER:\nQ??A = Q, then exactly two letters, then A\nQ*A = Q, then an A anywhere after it\n\nEXACT AMOUNT:\nQ??A = one Q, one A, and exactly two other letters\nQ*A = one Q, one A, and optionally other letters\nQ??A* = one Q, one A, and at least two other letters",
@@ -88,7 +89,10 @@ const S = {
   collapsed: new Set(),
   last: null,            // last search response
   searchSeq: 0,
+  // Browser data (saved in localStorage).
+  favorites: new Set(), used: new Set(), dictionary_url: "",
   quests: [], boosts: [], quest_only: false, quest_collapsed: false,
+  qview: { quests: [], boosts: [] },  // quest slots and boosts as checked by the server
   upgSelected: null,
   restored: false,
 };
@@ -105,7 +109,52 @@ function snapshotForm() {
 }
 const sameQuery = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function usedAvailable() { return !!(S.server && S.server.used_available); }
+function usedAvailable() {
+  if (S.last && S.last.used_available !== undefined) return S.last.used_available || S.used.size > 0;
+  return S.used.size > 0 || !!(S.server && S.server.synced_words);
+}
+
+// ---- Browser data in localStorage ----
+const emptyQuest = () => ({ kind: "", letter: "", goal: "", def_query: "", def_len: "", pick: "", done: false, reward: "" });
+
+function loadUser() {
+  let u = null;
+  try { u = JSON.parse(localStorage.getItem(USER_KEY) || "null"); } catch (e) { u = null; }
+  if (!u || typeof u !== "object") u = {};
+  const words = (a) => new Set((Array.isArray(a) ? a : []).filter((w) => typeof w === "string").map((w) => w.trim().toLowerCase()).filter(Boolean));
+  S.favorites = words(u.favorites);
+  S.used = words(u.used);
+  S.dictionary_url = typeof u.dictionary_url === "string" ? u.dictionary_url : "";
+  const qs = Array.isArray(u.quests) ? u.quests : [];
+  S.quests = [0, 1, 2].map((i) => ({ ...emptyQuest(), ...(qs[i] && typeof qs[i] === "object" ? qs[i] : {}) }));
+  S.boosts = Array.isArray(u.boosts) ? u.boosts.filter((b) => b && typeof b.key === "string" && typeof b.value === "number") : [];
+  S.quest_only = !!u.quest_only;
+  S.quest_collapsed = !!u.quest_collapsed;
+}
+
+function saveUser() {
+  try {
+    localStorage.setItem(USER_KEY, JSON.stringify({
+      favorites: [...S.favorites].sort(), used: [...S.used].sort(), dictionary_url: S.dictionary_url,
+      quests: S.quests, boosts: S.boosts, quest_only: S.quest_only, quest_collapsed: S.quest_collapsed,
+    }));
+  } catch (e) { notify(`Could not save to browser storage: ${e.message}`, "negative"); }
+}
+
+function userRequest() {
+  return { favorites: [...S.favorites], used: [...S.used], quests: S.quests, boosts: S.boosts, quest_only: S.quest_only };
+}
+
+// Same rules the old desktop app used: blank means default; only http(s) links.
+function normalizeDictionaryUrl(raw) {
+  const def = S.meta.default_dictionary_url;
+  const cleaned = String(raw || "").trim().replace(/["']/g, "");
+  if (!cleaned) return def;
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith("http://") || lower.startsWith("https://")) return cleaned;
+  if (cleaned.includes("://") || lower.startsWith("javascript:")) return def;
+  return `https://${cleaned}`;
+}
 
 // ---- Search ----
 function searchRequest() {
@@ -118,6 +167,7 @@ function searchRequest() {
     favorites_only: S.favorites_only, used_only: S.used_only, hide_used: S.hide_used,
     sort_by: S.sort_by, sort_mode: S.sort_mode, descending: S.descending, group: S.group,
     stats: [...S.stats], limit: S.limit, group_limits: S.group_limits,
+    user: userRequest(),
   };
 }
 
@@ -152,6 +202,11 @@ async function runSearch(resetPages = true, { keepScroll = false } = {}) {
   if (res.loading) { showLoading(); return; }
   if (res.error) { notify(res.error, "negative"); return; }
   S.last = res;
+  if (res.quests) {
+    S.qview = { quests: res.quests, boosts: res.boosts || [] };
+    renderQuests();
+    syncControls();
+  }
   const x = window.scrollX, y = window.scrollY;
   renderSearch(res);
   if (keepScroll) {
@@ -298,17 +353,17 @@ function updateFileStatus() {
   const gs = $("lbl-game-folder-status");
   gs.textContent = S.server.linked ? "Linked to game files" : "Not linked";
   gs.className = `file-chip${S.server.linked ? " ok" : ""}`;
+  const folder = S.server.game_folder;
+  let ftxt = folder ? `Folder: ${folder}` : "No game folder set (using the bundled game_data).";
+  if (folder && !S.server.linked) ftxt += " — could not load it; using the bundled game_data.";
+  if (S.server.synced_words) ftxt += ` ${fmtInt(S.server.synced_words)} dictionary words synced.`;
+  $("lbl-game-folder").textContent = ftxt;
   const n = Object.keys(S.server.upgrades.selections || {}).length;
   $("btn-upgrades").textContent = n ? `UPGRADES (${n})` : "UPGRADES";
 }
 
 function applyServerState(st) {
   S.server = st;
-  S.quests = st.quests.map((q) => ({ kind: q.kind, letter: q.letter, goal: q.goal, def_query: q.def_query, def_len: q.def_len, pick: q.pick, done: q.done, reward: q.reward }));
-  S.boosts = st.boosts.map((b) => ({ key: b.key, value: b.value }));
-  S.quest_only = st.quest_only;
-  S.quest_collapsed = st.quest_collapsed;
-  $("btn-browse").classList.toggle("hidden", !st.desktop);
   updateFileStatus();
   syncLengthOptions();
   syncControls();
@@ -423,7 +478,7 @@ function syncCollapseButton() {
 }
 
 function definitionUrl(word) {
-  const base = (S.server && S.server.dictionary_url) || S.meta.default_dictionary_url;
+  const base = S.dictionary_url || S.meta.default_dictionary_url;
   const enc = encodeURIComponent(word).replace(/%20/g, "+");
   return base.includes("{word}") ? base.replaceAll("{word}", enc) : base + enc;
 }
@@ -516,7 +571,7 @@ const SEP = () => h("div", { class: "det-sep" });
 async function fillDetails(box, word) {
   let d;
   try {
-    d = await api(`/api/word?w=${encodeURIComponent(word)}`);
+    d = await api("/api/word", { w: word, user: userRequest() });
   } catch (e) {
     box.append(h("div", { class: "text-xs", style: "color:#B71C1C", text: `Could not load details: ${e.message}` }));
     return;
@@ -586,7 +641,7 @@ function renderSemantic(box, word, sem) {
     const poll = async () => {
       if (!box.isConnected) return;
       try {
-        const d = await api(`/api/word?w=${encodeURIComponent(word)}`);
+        const d = await api("/api/word", { w: word, user: userRequest() });
         if (d.semantic && d.semantic.ready) { st.items = d.semantic.items; st.ready = true; refresh(); return; }
       } catch (e) { /* retry */ }
       setTimeout(poll, 1000);
@@ -611,10 +666,12 @@ function renderBanner(b) {
 }
 
 // ---- Actions on words ----
-async function toggleFavorite(word) {
-  let res;
-  try { res = await api("/api/favorite", { w: word }); } catch (e) { notify(`Could not save user data: ${e.message}`, "negative"); return; }
-  report(res);
+function toggleFavorite(word) {
+  const w = word.trim().toLowerCase();
+  if (!w) return;
+  const res = { fav: !S.favorites.has(w) };
+  if (res.fav) S.favorites.add(w); else S.favorites.delete(w);
+  saveUser();
   if (S.favorites_only) { runSearch(false, { keepScroll: true }); return; }
   document.querySelectorAll(".card-heart").forEach((b) => {
     if (b.dataset.heart !== word) return;
@@ -660,13 +717,12 @@ function fallbackCopy(text) {
 
 async function useWord(word) {
   copyText(word);
-  api("/api/use", { w: word }).then((res) => {
-    report(res);
-    if (S.server && res.used_available !== undefined && res.used_available !== S.server.used_available) {
-      S.server.used_available = res.used_available;
-      syncControls();
-    }
-  }).catch((e) => notify(`Could not save used word to user data: ${e.message}`, "negative"));
+  const w = word.trim().toLowerCase();
+  if (w && !S.used.has(w)) {
+    S.used.add(w);
+    saveUser();
+    syncControls();
+  }
   const [remaining, removed] = consumeWordLetters(S.form.letters || S.applied.letters, word);
   S.form.letters = remaining;
   $("inp-letters").value = remaining;
@@ -680,17 +736,12 @@ async function useWord(word) {
 
 // ---- Quests ----
 function slotColors(i) { return S.meta.slot_colors[i]; }
-function questKind(i) { return S.server.quests[i] && S.server.quests[i].label !== undefined ? S.server.quests[i] : null; }
+function questKind(i) { const q = S.qview.quests[i]; return q && q.label !== undefined && q.kind === S.quests[i].kind ? q : null; }
 
 async function saveQuests({ search = true, resetPages = true } = {}) {
-  let st;
-  try {
-    st = await api("/api/quests", { quests: S.quests, boosts: S.boosts, quest_only: S.quest_only, collapsed: S.quest_collapsed });
-  } catch (e) { notify(`Could not save quests: ${e.message}`, "negative"); return; }
-  report(st);
-  applyServerState(st);
-  if (search) runSearch(resetPages, { keepScroll: !resetPages });
-  return st;
+  saveUser();
+  if (!search) { renderQuests(); return; }
+  await runSearch(resetPages, { keepScroll: !resetPages });
 }
 
 function qflag(i, text, title) {
@@ -698,16 +749,16 @@ function qflag(i, text, title) {
 }
 
 function renderQuests() {
-  if (!S.meta || !S.server) return;
+  if (!S.meta) return;
   $("btn-quest-collapse").textContent = S.quest_collapsed ? "▸" : "▾";
   setPill($("btn-quest-only"), S.quest_only);
   const boosts = $("quest-boosts");
   boosts.classList.toggle("hidden", !S.boosts.length);
   boosts.replaceChildren(h("span", { class: "field-lbl", text: "GLOBAL UPGRADES" }),
-    S.server.boosts.map((b, idx) => h("span", { class: "boost-chip" }, h("span", { text: b.text }),
+    S.qview.boosts.map((b, idx) => h("span", { class: "boost-chip" }, h("span", { text: b.text }),
       h("button", { type: "button", title: "Remove", text: "✕", onclick: () => { S.boosts.splice(idx, 1); saveQuests({ resetPages: false }); } }))));
   const summary = $("quest-summary");
-  const parts = S.server.quests.map((q, i) => [q, i]).filter(([q]) => q.label !== undefined);
+  const parts = S.qview.quests.map((q, i) => [q, i]).filter(([q, i]) => questKind(i));
   summary.classList.toggle("hidden", !(S.quest_collapsed && parts.length));
   summary.replaceChildren(...parts.map(([q, i]) => h("span", { class: "row items-center gap-1 nowrap" }, qflag(i, S.meta.slot_tags[i]),
     h("span", { class: "text-xs bold", style: "color:#333333", text: q.title + (i === 0 && q.done ? " ✓" : "") }))));
@@ -741,7 +792,7 @@ function renderQuestSlot(i) {
   }
   slot.append(head);
   slot.append(select(S.meta.kind_options[i], q.kind, (v) => {
-    S.quests[i] = { kind: v, letter: "", goal: "", def_query: "", def_len: "", pick: "", done: false, reward: "" };
+    S.quests[i] = { ...emptyQuest(), kind: v };
     saveQuests();
   }));
   if (d && d.title !== d.label) slot.append(h("div", { class: "text-sm bold", text: d.title }));
@@ -761,9 +812,7 @@ function renderQuestSlot(i) {
       inp.t = setTimeout(async () => {
         q.def_query = inp.value;
         q.pick = "";
-        try {
-          await api("/api/quests", { quests: S.quests, boosts: S.boosts, quest_only: S.quest_only, collapsed: S.quest_collapsed });
-        } catch (e) { notify(`Could not save quests: ${e.message}`, "negative"); }
+        saveUser();
         runSearch(true);
       }, 250);
     });
@@ -810,8 +859,8 @@ function questAction(action, key, value) {
     if (!S.meta.global_buffs.some((b) => b.key === key) || !(v > 0)) { notify("Enter the upgrade's value from the card.", "warning"); return; }
     S.boosts.push({ key, value: v });
     q0.reward = "global";
-    saveQuests({ resetPages: false }).then((st) => {
-      const b = st && st.boosts[st.boosts.length - 1];
+    saveQuests({ resetPages: false }).then(() => {
+      const b = S.qview.boosts[S.qview.boosts.length - 1];
       if (b) notify(`Added ${b.text}`, "positive");
     });
     return;
@@ -978,29 +1027,16 @@ function buildFileLoaders() {
 
 async function afterFileChange() {
   await refreshState();
-  $("inp-game-folder").value = S.server.game_folder;
-  $("inp-dictionary").value = S.server.dictionary_url;
   S.applied = snapshotForm();
   updatePending();
   runSearch(true);
 }
 
-async function linkFolder() {
-  const btns = ["btn-link", "btn-browse", "btn-unlink"].map($);
-  btns.forEach((b) => (b.disabled = true));
-  try {
-    const res = await api("/api/link", { folder: $("inp-game-folder").value });
-    report(res, res.message);
-  } catch (e) { notify(`Could not link game folder: ${e.message}`, "negative"); }
-  btns.forEach((b) => (b.disabled = false));
-  await afterFileChange();
-}
-
-async function saveDictionary(url, label) {
-  const res = await api("/api/dictionary", { url });
-  report(res, label(res.url));
-  await refreshState();
-  $("inp-dictionary").value = S.server.dictionary_url;
+function saveDictionary(url, label) {
+  S.dictionary_url = normalizeDictionaryUrl(url);
+  saveUser();
+  notify(label(S.dictionary_url), "positive", 3000);
+  $("inp-dictionary").value = S.dictionary_url;
   if (S.last) renderSearch(S.last);
 }
 
@@ -1093,12 +1129,11 @@ function wire() {
 
   $("btn-quest-collapse").onclick = () => { S.quest_collapsed = !S.quest_collapsed; saveQuests({ search: false }); };
   $("btn-quest-only").onclick = () => { S.quest_only = !S.quest_only; saveQuests(); };
-  $("btn-quest-new").onclick = () => { S.quests = [0, 1, 2].map(() => ({ kind: "", letter: "", goal: "", def_query: "", def_len: "", pick: "", done: false, reward: "" })); saveQuests(); };
+  $("btn-quest-new").onclick = () => { S.quests = [0, 1, 2].map(emptyQuest); saveQuests(); };
   $("btn-quest-help").onclick = () => $("dlg-quests").showModal();
 
   $("btn-settings").onclick = () => {
-    $("inp-game-folder").value = S.server ? S.server.game_folder : "";
-    $("inp-dictionary").value = S.server ? S.server.dictionary_url : "";
+    $("inp-dictionary").value = S.dictionary_url || S.meta.default_dictionary_url;
     $("dlg-settings").showModal();
   };
   $("btn-upgrades").onclick = () => { renderUpgrades(); $("dlg-upgrades").showModal(); };
@@ -1106,21 +1141,6 @@ function wire() {
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
 
-  $("btn-link").onclick = linkFolder;
-  $("inp-game-folder").addEventListener("keydown", (e) => { if (e.key === "Enter") linkFolder(); });
-  $("btn-browse").onclick = async () => {
-    let res;
-    try { res = await api("/api/browse", {}); } catch (e) { notify(`Could not open folder picker: ${e.message}`, "negative"); return; }
-    if (res.cancelled) return;
-    if (res.folder) $("inp-game-folder").value = res.folder;
-    report(res, res.message);
-    await afterFileChange();
-  };
-  $("btn-unlink").onclick = async () => {
-    $("inp-game-folder").value = "";
-    try { report(await api("/api/unlink", {}), "Unlinked game folder (using local game_data folder)", "info"); } catch (e) { notify(e.message, "negative"); }
-    await afterFileChange();
-  };
   $("btn-dict-save").onclick = () => saveDictionary($("inp-dictionary").value, (u) => `Dictionary link saved: ${u}`);
   $("inp-dictionary").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-dict-save").click(); });
   $("btn-dict-default").onclick = () => saveDictionary(S.meta.default_dictionary_url, (u) => `Dictionary link reset to default (${u})`);
@@ -1159,6 +1179,7 @@ async function init() {
   $("quest-table-minor").innerHTML = S.meta.quest_table_minor;
   buildStatFilters();
   buildFileLoaders();
+  loadUser();
   restoreViewState();
   S.applied = snapshotForm();
   await refreshState();

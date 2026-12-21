@@ -253,22 +253,6 @@ pub fn format_crit_summary(stat: f64) -> String {
     )
 }
 
-pub fn normalize_dictionary_url(raw: Option<&str>) -> String {
-    let Some(raw) = raw else { return DEFAULT_DICTIONARY_URL.to_string() };
-    let cleaned: String = raw.trim().chars().filter(|c| *c != '"' && *c != '\'').collect();
-    if cleaned.is_empty() {
-        return DEFAULT_DICTIONARY_URL.to_string();
-    }
-    let lower = cleaned.to_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return cleaned;
-    }
-    if cleaned.contains("://") || lower.starts_with("javascript:") {
-        return DEFAULT_DICTIONARY_URL.to_string();
-    }
-    format!("https://{cleaned}")
-}
-
 pub fn format_file_size(size_bytes: u64) -> String {
     let mut size = size_bytes as f64;
     for unit in ["B", "KB", "MB", "GB"] {
@@ -324,14 +308,6 @@ mod tests {
         assert_eq!(pretty_name("some_new_stat"), "Some New Stat");
         assert_eq!(pretty_name("toughness"), "HP");
         assert_eq!(title_case("ore"), "Ore");
-    }
-
-    #[test]
-    fn dictionary_urls() {
-        assert_eq!(normalize_dictionary_url(Some("")), DEFAULT_DICTIONARY_URL);
-        assert_eq!(normalize_dictionary_url(Some("en.wiktionary.org/wiki/")), "https://en.wiktionary.org/wiki/");
-        assert_eq!(normalize_dictionary_url(Some("javascript:alert(1)")), DEFAULT_DICTIONARY_URL);
-        assert_eq!(normalize_dictionary_url(Some("ftp://x")), DEFAULT_DICTIONARY_URL);
     }
 
     #[test]

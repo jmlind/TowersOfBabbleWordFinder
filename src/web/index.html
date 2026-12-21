@@ -167,19 +167,14 @@
 <dialog id="dlg-settings" class="dlg dlg-settings">
   <div class="col gap-3">
     <div class="dlg-title">OPTIONS</div>
-    <div class="text-xs muted">Link the game folder for automatic updates, or load individual files below.</div>
+    <div class="text-xs muted">Game data comes from the server. Files loaded below apply to everyone using this server.</div>
     <div class="col gap-1">
       <div class="row items-center justify-between gap-2">
         <span class="opt-title">GAME FOLDER (AUTO-EXTRACT)</span>
         <span class="file-chip" id="lbl-game-folder-status">Not linked</span>
       </div>
-      <div class="text-xs muted relaxed">Select or paste your Towers of Babble install folder (e.g. C:\Program Files (x86)\Steam\steamapps\common\Towers of Babble). Automatically loads units.json, blacklist.txt, cursed towers, semantic bonuses, letter upgrades, and syncs your in-game word dictionary into user_data.json on startup.</div>
-      <div class="row gap-2 items-center nowrap">
-        <input id="inp-game-folder" class="inp grow" type="text" placeholder="C:\Program Files (x86)\Steam\steamapps\common\Towers of Babble" autocomplete="off" spellcheck="false">
-        <button type="button" class="pill hidden" id="btn-browse">BROWSE</button>
-        <button type="button" class="pill pill-blue" id="btn-link">LINK</button>
-        <button type="button" class="pill" id="btn-unlink">UNLINK</button>
-      </div>
+      <div class="text-xs muted relaxed">Set on the server with <code>--game-folder &lt;path&gt;</code> or the <code>GAME_FOLDER</code> environment variable. When set, the server loads units.json, blacklist.txt, cursed towers, semantic bonuses and letter upgrades from the game, and marks words from your in-game dictionary as used.</div>
+      <div class="text-xs bold break-all" id="lbl-game-folder"></div>
     </div>
     <div class="sep"></div>
     <div class="col gap-3" id="file-loaders"></div>

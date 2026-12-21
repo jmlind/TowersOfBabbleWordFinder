@@ -1,5 +1,4 @@
-//! Build script: compresses `game_data` into the executable (feature `embed-data`)
-//! and adds the program icon to Windows builds.
+//! Build script: compresses `game_data` into the executable (feature `embed-data`).
 
 use std::env;
 use std::fs;
@@ -41,14 +40,4 @@ fn main() {
     table.push_str("];\n");
     fs::write(out_dir.join("embedded.rs"), table).expect("write embedded.rs");
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed=icon.ico");
-        let mut res = winresource::WindowsResource::new();
-        res.set_icon("icon.ico");
-        res.set("ProductName", "Towers of Babble Word Finder");
-        res.set("FileDescription", "Towers of Babble Word Finder");
-        if let Err(err) = res.compile() {
-            println!("cargo:warning=Could not embed the Windows icon: {err}");
-        }
-    }
 }
