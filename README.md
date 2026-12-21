@@ -10,15 +10,25 @@ This is a word finder inspired by similar programs for Scrabble, but specificall
 - Save favorite words and find them easily
 
 ## Compiling
-In releases you will find a zip file containing an exe, but if you would like to compile it yourself you are welcome to do so. I compiled it using PyInstaller with the following command:
+The program is a small web server written in Rust. Install Rust from https://rustup.rs, then run this in the repository folder:
 ```
-py -m PyInstaller --onedir --windowed --clean --noconfirm --noupx --icon=icon.ico --add-data "outfit_font.ttf;." TowersOfBabbleWordFinder.py
+cargo build --release
 ```
-If you do not have the dependicies you will need to install a few libraries, here is a command:
+The program is made at `target/release/TowersOfBabbleWordFinder`. It is a single file: the word data in `game_data`, the page, the font and the icon are built into it, so you do not need to copy any other files next to it. A `game_data` folder placed next to the program is still used first, if one is there.
+
+Leave out `embed-data` (`cargo build --release --no-default-features`) for a smaller program that reads the word data only from the `game_data` folder or the game folder.
+
+## Running
 ```
-py -m pip install nicegui pywebview numpy pyinstaller
+TowersOfBabbleWordFinder [--game-folder <path>] [--host <addr>] [--port <n>]
 ```
-After building it you would need to move the folder `game_data` into the newly created folder inside `\dist\TowersOfBabbleWordFinder` if you do not want to link the program directly to the game files.
+Then open `http://localhost:8080/` in a browser, or the server's address from a phone on the same network.
+
+- `--host` / `HOST`: address to listen on (default `0.0.0.0`).
+- `--port` / `PORT`: port to listen on (default `8080`).
+- `--game-folder` / `GAME_FOLDER`: Towers of Babble install folder. When set, the server reads units.json, blacklist.txt, cursed towers, semantic bonuses and letter upgrades from the game, and marks words from the in-game dictionary as used. If the folder cannot be loaded, the server uses the bundled `game_data`.
+
+Favorites, used words, quests and the dictionary link are saved in each browser (localStorage). The server keeps no user data. Files loaded from the options menu and letter upgrades apply to everyone using the server.
 
 ## Open Source
 This is my first time publishing a repository publically and I am still in the process of learning. If you see anything wrong you are welcome to suggest/edit. I want this to be open source and I am very open to new features and bug fixes. The only thing is that I want it to match my design goals for the program, which are:
