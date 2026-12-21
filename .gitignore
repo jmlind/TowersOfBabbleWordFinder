@@ -773,3 +773,6 @@ dist/TowersOfBabbleWordFinder/game_data/upgrades.json
 build_release.bat
 dist/TowersOfBabbleWordFinder/LICENSE
 dist/TowersOfBabbleWordFinder/TowersOfBabbleWordFinder.exe.config
+
+__pycache__/
+*.pyc
