@@ -18,6 +18,15 @@ The program is made at `target/release/TowersOfBabbleWordFinder`. It is a single
 
 Leave out `embed-data` (`cargo build --release --no-default-features`) for a smaller program that reads the word data only from the `game_data` folder or the game folder.
 
+### With Nix
+The repository has a Nix flake (flakes must be enabled):
+```
+nix build             # builds result/bin/TowersOfBabbleWordFinder
+nix run . -- --port 8080
+nix develop           # shell with cargo, rustc, clippy, rustfmt and rust-analyzer
+nix flake check       # builds the program and runs its tests
+```
+
 ## Running
 ```
 TowersOfBabbleWordFinder [--game-folder <path>] [--host <addr>] [--port <n>]
