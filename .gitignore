@@ -10,3 +10,6 @@ startup_error.log
 *.zip
 *.exe
 build_release.bat
+/result
+/result-*
+/.direnv/
