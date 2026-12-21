@@ -75,6 +75,49 @@ _CUSTOM_CSS_BODY = """
   .babble-sem-list { max-height: 168px; overflow-y: auto; background: #ECECEC; border: 1px solid #C8C8C8; border-radius: 6px; padding: 6px 8px; }
   .babble-sem-chip { display: inline-flex; align-items: center; gap: 4px; background: #F8F8F8; border: 1px solid #C6C6C6; border-radius: 9999px; padding: 1px 8px; font-size: 11px; font-weight: 700; line-height: 1.45; white-space: nowrap; }
   .babble-sem-pct { font-size: 10px; font-weight: 700; color: #5E35B1; }
+  .babble-letters-row { display: flex; align-items: center; gap: 8px; }
+  .babble-letters-input { flex: 1 1 auto; min-width: 0; }
+  .babble-letters-input input { font-size: 20px !important; }
+  .babble-letters-btns { display: flex; gap: 8px; flex: 0 0 auto; }
+  .babble-find-btn, .babble-reset-btn { height: 48px; white-space: nowrap; }
+  .babble-find-btn { padding: 0 20px !important; }
+  .babble-reset-btn { padding: 0 14px !important; }
+  .babble-more .q-item { padding: 4px 0 !important; min-height: 32px !important; }
+  .babble-more .q-item__section--avatar { min-width: 0 !important; padding-right: 6px !important; }
+  .babble-letters-input input::placeholder { font-size: 15px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .babble-more .q-item__label { font-size: 11px; font-weight: 700; color: #595959; letter-spacing: 0.04em; }
+  .babble-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; width: 100%; }
+  .babble-card-main { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0; }
+  .babble-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .babble-card-heart { background: none; border: 0; padding: 0; min-width: 24px; min-height: 24px; font-size: 15px; line-height: 1; cursor: pointer; }
+  .babble-card-used { color: #2E7D32; font-size: 14px; }
+  .babble-card-preview { padding-left: 28px; line-height: 1.4; }
+  .babble-unit-box-open .babble-card-preview { display: none; }
+  .babble-card-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: 0 0 auto; }
+  .babble-card-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+  .babble-card-btn { display: inline-flex; align-items: center; cursor: pointer; text-decoration: none; }
+  .babble-card-value { display: flex; align-items: center; gap: 6px; }
+  .babble-card-chevron { font-size: 12px; font-weight: 700; color: #595959; width: 10px; text-align: right; display: inline-block; transition: transform 0.12s ease; }
+  .babble-unit-box-open .babble-card-chevron { transform: rotate(90deg); }
+  .babble-card-len { font-size: 12px; font-weight: 500; color: #666666; line-height: 1; padding-right: 16px; }
+  @media (max-width: 600px) {
+    .babble-shell { padding: 10px 8px 24px 8px; }
+    .babble-panel { padding: 10px; }
+    .babble-header .text-2xl { font-size: 20px; line-height: 1.2; }
+    .babble-header .text-xl { font-size: 16px; line-height: 1.2; }
+    .babble-subtitle { display: none; }
+    .babble-letters-row { flex-direction: column; align-items: stretch; }
+    .babble-letters-input .q-field__control { height: 56px !important; }
+    .babble-letters-input input { font-size: 22px !important; }
+    .babble-find-btn { flex: 1 1 auto; }
+    .babble-primary-toggles .q-btn { flex: 1 1 auto; min-width: 0; padding: 0 8px !important; }
+    .q-btn { white-space: nowrap; }
+    .babble-card-head { flex-wrap: wrap; }
+    .babble-card-right { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 8px; width: 100%; padding-left: 28px; }
+    .babble-card-value { order: 1; }
+    .babble-card-len { order: 2; padding-right: 0; white-space: nowrap; }
+    .babble-card-actions { order: 3; margin-left: auto; padding-top: 0; }
+  }
   .babble-letter-grid { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 6px; width: 100%; }
   @media (max-width: 720px) { .babble-letter-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
   .babble-letter-slot { display: flex; flex-direction: column; align-items: center; gap: 2px; }

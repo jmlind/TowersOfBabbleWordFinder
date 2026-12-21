@@ -28,6 +28,9 @@ def run_server() -> None:
         title="Towers of Babble — Word Finder",
         host="0.0.0.0",
         port=8080,
+        # Phones drop the websocket while the screen is off. Keep the session alive so
+        # unlocking reconnects to it instead of reloading the page and losing state.
+        reconnect_timeout=3600,
         reload=False,
         native=False,
         show=False,
