@@ -3,6 +3,7 @@
 # Mostly written by AI, I (Levi) simply fixed formatting, functionality and other small things.
 
 import multiprocessing
+import os
 import sys
 import traceback
 
@@ -24,10 +25,15 @@ def run_server() -> None:
 
     ui = build_nicegui_app()
     app.on_startup(start_autoload_in_background)
+    host = os.environ.get("HOST") or "0.0.0.0"
+    port = int(os.environ.get("PORT") or 8080)
     ui.run(
         title="Towers of Babble — Word Finder",
-        host="0.0.0.0",
-        port=8080,
+        host=host,
+        port=port,
+        # Phones drop the websocket while the screen is off. Keep the session alive so
+        # unlocking reconnects to it instead of reloading the page and losing state.
+        reconnect_timeout=3600,
         reload=False,
         native=False,
         show=False,

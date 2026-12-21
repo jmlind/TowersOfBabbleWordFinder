@@ -63,6 +63,7 @@ from .styles import get_custom_css
 from .upgrades import DEFAULT_TIERS
 
 PAGE_SIZE = 200
+_VIEW_STATE_KEY = "babble_view_state"
 SEMANTIC_PAGE_SIZE = 60
 _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _FILE_SUMMARY_LABELS = {
@@ -85,6 +86,8 @@ def build_nicegui_app():
 
     class FinderSession:
         def __init__(self):
+            self._last_persisted_state: Optional[Dict[str, Any]] = None
+            self._view_state_ready = False  # no saving until the saved state was read back
             self.user_data_path = resolve_user_data_path()
             self.user_data: Dict[str, Any] = {
                 "version": 1,
@@ -1242,7 +1245,61 @@ def build_nicegui_app():
 
             self._clever_task = background_tasks.create(_worker(), name="clever-mode-search")
 
+        def _persist_view_state(self) -> None:
+            """Keep letters, kinds and clever mode in browser localStorage, so a tab the phone discarded comes back as it was."""
+            state = {
+                "letters": self.applied_query.get("available_letters", ""),
+                "kinds": sorted(self.selected_kinds),
+                "clever": self.clever_mode,
+            }
+            if not self._view_state_ready or state == self._last_persisted_state:
+                return
+            self._last_persisted_state = state
+            ui.run_javascript(f"try {{ localStorage.setItem({json.dumps(_VIEW_STATE_KEY)}, {json.dumps(json.dumps(state))}); }} catch (e) {{}}")
+
+        async def _restore_view_state(self, client) -> None:
+            try:
+                await self._apply_saved_view_state(client)
+            finally:
+                self._view_state_ready = True
+
+        async def _apply_saved_view_state(self, client) -> None:
+            try:
+                await client.connected(timeout=30)
+                raw = await client.run_javascript(f"localStorage.getItem({json.dumps(_VIEW_STATE_KEY)})", timeout=5)
+            except Exception:
+                return
+            if not raw or client.is_deleted:
+                return
+            try:
+                state = json.loads(raw)
+            except (TypeError, ValueError):
+                return
+            letters = str(state.get("letters") or "")
+            kinds = {k for k in state.get("kinds") or [] if k in self.kind_buttons}
+            clever = bool(state.get("clever"))
+            await asyncio.to_thread(DB_LOAD_EVENT.wait)
+            if client.is_deleted or self.form_letters:
+                return
+            with client:
+                self._suppress_events = True
+                try:
+                    self.form_letters = letters
+                    self.inp_letters.value = letters
+                finally:
+                    self._suppress_events = False
+                if kinds:
+                    self.selected_kinds = kinds
+                self.clever_mode = clever
+                self._sync_kind_filter_controls()
+                self._sync_clever_mode_button()
+                self._update_letter_count_label()
+                self.applied_query = self._snapshot_form()
+                self._update_pending_indicator()
+                self.run_applied_search(reset_pagination=True)
+
         def run_applied_search(self, reset_pagination: bool = True) -> None:
+            self._persist_view_state()
             self._cancel_pending_stat_filter_search()
             self._cancel_pending_clever_search()
             q = self.applied_query
@@ -1553,28 +1610,7 @@ def build_nicegui_app():
                 header.on("click", toggle)
 
         def _render_word_title(self, rec: UnitRecord, color: str, size_cls: str) -> None:
-            resolved = self.active_upgrades_resolved
-            if not resolved or not any(ch in resolved for ch in rec.word):
-                ui.label(rec.word_upper).classes(size_cls).style(f"color: {color};")
-                return
-            cat = GLOBAL_DB.upgrade_catalog
-            parts: List[str] = []
-            for ch in rec.word_upper:
-                upg = resolved.get(ch.lower())
-                if upg is None:
-                    parts.append(html.escape(ch))
-                    continue
-                bkey, tier, val = upg
-                tinfo = cat.get_tier_info(tier) if cat else DEFAULT_TIERS.get(tier, DEFAULT_TIERS[1])
-                val_str = cat.format_buff_value(bkey, val) if cat else f"+{fmt_num(val, 2)}"
-                blbl = cat.get_buff_label(bkey) if cat else pretty_name(bkey)
-                tip = html.escape(f"{ch}: {tinfo['name']} {blbl} ({val_str})", quote=True)
-                parts.append(
-                    f'<span class="babble-word-upgraded-ch" '
-                    f'style="background:{tinfo["color"]};border-color:{tinfo["border"]};" '
-                    f'title="{tip}">{html.escape(ch)}</span>'
-                )
-            ui.html(f'<span style="color:{color};">{"".join(parts)}</span>', sanitize=False, tag="span").classes(size_cls)
+            ui.html(self._word_title_html(rec, color), sanitize=False, tag="span").classes(size_cls)
 
         def _render_combination_box(self, combination: Tuple[UnitRecord, ...]) -> None:
             state = {"open": False, "built": False}
@@ -1679,27 +1715,131 @@ def build_nicegui_app():
 
             return preview_row, chevron_lbl
 
+        def _word_title_html(self, rec: UnitRecord, color: str) -> str:
+            resolved = self.active_upgrades_resolved
+            if not resolved or not any(ch in resolved for ch in rec.word):
+                return f'<span style="color:{color};">{html.escape(rec.word_upper)}</span>'
+            cat = GLOBAL_DB.upgrade_catalog
+            parts: List[str] = []
+            for ch in rec.word_upper:
+                upg = resolved.get(ch.lower())
+                if upg is None:
+                    parts.append(html.escape(ch))
+                    continue
+                bkey, tier, val = upg
+                tinfo = cat.get_tier_info(tier) if cat else DEFAULT_TIERS.get(tier, DEFAULT_TIERS[1])
+                val_str = cat.format_buff_value(bkey, val) if cat else f"+{fmt_num(val, 2)}"
+                blbl = cat.get_buff_label(bkey) if cat else pretty_name(bkey)
+                tip = html.escape(f"{ch}: {tinfo['name']} {blbl} ({val_str})", quote=True)
+                parts.append(
+                    f'<span class="babble-word-upgraded-ch" '
+                    f'style="background:{tinfo["color"]};border-color:{tinfo["border"]};" '
+                    f'title="{tip}">{html.escape(ch)}</span>'
+                )
+            return f'<span style="color:{color};">{"".join(parts)}</span>'
+
+        def _unit_header_html(self, rec: UnitRecord, preview_stats: List[Tuple[str, str, str]]) -> str:
+            """Collapsed result card as one HTML string. Far cheaper than one component per label."""
+            esc = html.escape
+            meta = KIND_META["CURSED"] if rec.is_cursed else KIND_META.get(rec.kind, KIND_META["TOWER"])
+            word_js = esc(json.dumps(rec.word), quote=True)
+            is_fav = rec.word in self.favorites
+            heart = (
+                f'<button type="button" class="babble-card-heart" data-heart="{esc(rec.word, quote=True)}" '
+                f'style="color:{"#FF5604" if is_fav else "#666666"};" '
+                f"onclick=\"event.stopPropagation(); emitEvent('babble_card', {{a: 'fav', w: {word_js}}})\">"
+                f'{"♥" if is_fav else "♡"}</button>'
+            )
+            title_bits = [
+                heart,
+                f'<span class="text-base font-bold leading-tight">{self._word_title_html(rec, meta["color"])}</span>',
+                f'<span class="text-sm font-bold leading-tight" style="color:{meta["color"]};">({esc(meta["display"])})</span>',
+            ]
+            if self._has_used_words_data() and rec.word in self.used_words:
+                title_bits.append('<span class="babble-card-used" title="Used before">✔</span>')
+            for i, q, d in self._quest_active:
+                self._quest_ctx["slot"] = i
+                if not d.test(rec, q, self._quest_ctx):
+                    continue
+                extra = d.flag_fn(rec, q) if d.flag_fn else ""
+                text = f"{SLOT_TAGS[i]} {extra}".strip()
+                title_bits.append(
+                    f'<span class="babble-qflag" style="background:{SLOT_COLORS[i][0]};" title="{esc(d.title(q), quote=True)}">{esc(text)}</span>'
+                )
+
+            stats_html = ""
+            if preview_stats:
+                items = []
+                for val_str, lbl_str, tone in preview_stats:
+                    lbl = f' <span style="color:#111111;">{esc(lbl_str)}</span>' if lbl_str else ""
+                    items.append(f'<span class="text-xs"><span class="stat-{tone}">{esc(val_str)}</span>{lbl}</span>')
+                sep = ' <span style="color:#777777;">·</span> '
+                stats_html = f'<div class="babble-card-preview">{sep.join(items)}</div>'
+
+            boost_html = ""
+            if items_b := boosts_for(rec.kind, self.quest_boosts):
+                noun = "tower" if rec.kind == "TOWER" else "harvester"
+                boost_html = (
+                    f'<div class="text-xs font-bold pl-7" style="color:#B8860B;" '
+                    f'title="Global upgrades from major quests (apply to every {noun})">'
+                    f'★ {esc(" · ".join(boost_text(k, v) for k, v in items_b))}</div>'
+                )
+
+            def_url = esc(build_definition_url(self.dictionary_url, rec.word), quote=True)
+            actions = (
+                f'<button type="button" class="babble-mini-use babble-card-btn" title="Copy word, remove its letters from Available Letters, and refresh" '
+                f"onclick=\"event.stopPropagation(); emitEvent('babble_card', {{a: 'use', w: {word_js}}})\">USE</button>"
+                f'<a class="babble-mini-use babble-card-btn" href="{def_url}" target="_blank" rel="noopener" '
+                f'title="Open definition" onclick="event.stopPropagation()">DEFINITION</a>'
+            )
+            right = (
+                f'<div class="babble-card-right"><div class="babble-card-actions">{actions}</div>'
+                f'<div class="babble-card-value"><span class="babble-pts-tile">{fmt_num(rec.word_value, 1)} VALUE</span>'
+                f'<span class="babble-card-chevron">▸</span></div>'
+                f'<div class="babble-card-len">{rec.length} letters</div></div>'
+            )
+            return (
+                f'<div class="babble-card-head"><div class="babble-card-main">'
+                f'<div class="babble-card-title">{"".join(title_bits)}</div>'
+                f'{stats_html}{boost_html}</div>{right}</div>'
+            )
+
+        def on_card_event(self, e) -> None:
+            args = e.args if isinstance(e.args, dict) else {}
+            word = str(args.get("w") or "")
+            if not word:
+                return
+            if args.get("a") == "use":
+                self.on_use_word(word)
+            elif args.get("a") == "fav":
+                self.on_toggle_word_favorite(word)
+                if not self.favorites_only:
+                    is_fav = word in self.favorites
+                    ui.run_javascript(
+                        f"document.querySelectorAll('[data-heart=' + CSS.escape({json.dumps(word)}) + ']').forEach(b => "
+                        f"{{ b.textContent = {json.dumps('♥' if is_fav else '♡')}; b.style.color = {json.dumps('#FF5604' if is_fav else '#666666')}; }});"
+                    )
+
         def _render_unit_box(self, rec: UnitRecord, active_stat: Optional[str]) -> None:
             state = {"open": False, "built": False}
             kind_cls = "babble-unit-box-cursed" if rec.is_cursed else f"babble-unit-box-{rec.kind.lower()}"
             box = ui.column().classes(f"w-full babble-unit-box {kind_cls} gap-0")
 
             with box:
-                preview_row, chevron_lbl = self._render_unit_header(
-                    rec, include_chevron=True, preview_stats=rec.get_preview_stats(active_stat)
-                )
-                details_col = ui.column().classes("w-full gap-1.5 pt-2 pl-7 pr-2")
-                details_col.set_visibility(False)
+                ui.html(self._unit_header_html(rec, rec.get_preview_stats(active_stat)), sanitize=False).classes("w-full")
+                details_col = None
 
             def toggle_open(_e=None):
+                nonlocal details_col
                 state["open"] = not state["open"]
                 is_open = state["open"]
                 if is_open and not state["built"]:
                     state["built"] = True
+                    with box:
+                        details_col = ui.column().classes("w-full gap-1.5 pt-2 pl-7 pr-2")
                     self._populate_expanded_details(details_col, rec)
-                preview_row.set_visibility(not is_open)
-                details_col.set_visibility(is_open)
-                chevron_lbl.set_text("▾" if is_open else "▸")
+                if details_col is not None:
+                    details_col.set_visibility(is_open)
                 box.classes(add="babble-unit-box-open") if is_open else box.classes(remove="babble-unit-box-open")
 
             box.on("click", toggle_open)
@@ -2557,12 +2697,12 @@ def build_nicegui_app():
 
             with ui.column().classes("w-full babble-shell gap-3"):
                 # Header
-                with ui.row().classes("w-full items-center justify-between gap-2"):
-                    with ui.column().classes("gap-0.5"):
-                        with ui.row().classes("items-baseline gap-2"):
+                with ui.row().classes("w-full items-center justify-between gap-2 no-wrap babble-header"):
+                    with ui.column().classes("gap-0.5 min-w-0"):
+                        with ui.row().classes("items-baseline gap-x-2 gap-y-0"):
                             ui.label("TOWERS OF BABBLE").classes("text-2xl font-bold tracking-tight").style("color: #FF5604;")
                             ui.label("WORD FINDER").classes("text-xl font-bold tracking-tight").style("color: #595959;")
-                        ui.label("Enter available letters, then click FIND WORDS! Made by Levi. Version 4.").classes("text-xs").style("color: #595959;")
+                        ui.label("Enter available letters, then click FIND WORDS! Made by Levi. Version 4.").classes("text-xs babble-subtitle").style("color: #595959;")
 
                     with ui.column().classes("items-end gap-1"):
                         ui.button(icon="settings", on_click=self.settings_dialog.open).props("flat round dense").style("width: 36px; height: 36px; color: #595959;").tooltip("Options and data files")
@@ -2584,120 +2724,131 @@ def build_nicegui_app():
                             self.lbl_quest_counts_row = ui.row().classes("items-center gap-2")
                             self.lbl_letter_count = ui.label("0 letters (browsing all)").classes("text-xs ml-auto").style("color: #666666;")
 
-                        with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                            self.inp_letters = ui.input(placeholder="e.g. ABCDEFGHIJKLMNOPQRSTUVWXYZ  (? for wildcard)", on_change=self.on_letters_change).props("outlined dense").classes("flex-grow babble-input babble-uppercase")
+                        with ui.element("div").classes("w-full babble-letters-row"):
+                            self.inp_letters = (
+                                ui.input(placeholder="Letters, e.g. ABCDEFG  (? = wildcard)", on_change=self.on_letters_change)
+                                .props('outlined autocapitalize=characters autocorrect=off autocomplete=off spellcheck=false enterkeyhint=search')
+                                .classes("babble-input babble-uppercase babble-letters-input")
+                            )
                             self.inp_letters.on("keydown.enter", lambda _e: self.on_find_words())
-                            ui.button("FIND WORDS", on_click=self.on_find_words).props("unelevated").classes("babble-pill-blue px-5 h-10")
-                            ui.button("RESET", on_click=self.on_reset).props("unelevated").classes("babble-pill babble-pill-blue-border px-4 h-10")
+                            with ui.element("div").classes("babble-letters-btns"):
+                                ui.button("FIND WORDS", on_click=self.on_find_words).props("unelevated no-wrap").classes("babble-pill-blue babble-find-btn")
+                                ui.button("RESET", on_click=self.on_reset).props("unelevated no-wrap").classes("babble-pill babble-pill-blue-border babble-reset-btn")
 
-                    # Row 2: Kind, Sort, Order, Upgrades
-                    with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            with ui.column().classes("gap-1"):
-                                ui.label("SHOW").classes("babble-field-lbl")
-                                with ui.row().classes("items-center gap-1"):
-                                    for kind, label in (("TOWER", "TOWERS"), ("HARVESTER", "HARVESTERS"), ("MOD", "MODS")):
-                                        self.kind_buttons[kind] = ui.button(label, on_click=lambda _e, k=kind: self.on_toggle_kind(k)).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
-                            self._sync_kind_filter_controls()
-
-                            with ui.column().classes("gap-1"):
-                                ui.label("SORT BY").classes("babble-field-lbl")
-                                self.sel_sort = ui.select(options=SORT_MODE_OPTIONS, value=self.sort_mode, on_change=self.on_sort_mode_change).props("outlined dense options-dense").classes("babble-input w-40")
-                            self._sync_sort_mode_button()
-
-                            with ui.column().classes("gap-1"):
-                                ui.label("ORDER").classes("babble-field-lbl")
-                                self.sel_order = ui.select(options=["Descending", "Ascending"], value="Descending", on_change=self.on_order_change).props("outlined dense options-dense").classes("babble-input w-40")
-
-                        self.btn_upgrades = ui.button("UPGRADES", on_click=self._open_upgrades_dialog).props("unelevated").classes("babble-pill-blue-dark px-4 h-10")
-                        self.btn_upgrades.tooltip("Configure upgraded letters and tiers")
-                        self._sync_upgrades_button()
-
-                    # Row 3: Mode & Used/Favorites Toggles
-                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            self.btn_group = ui.button("GROUP BY LENGTH", on_click=self.on_toggle_group).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_collapse_groups = ui.button("COLLAPSE GROUPS", on_click=self.on_toggle_all_groups).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_collapse_groups.tooltip("Collapse or expand all grouped results")
-                            self.btn_collapse_groups.set_visibility(False)
-                            self._sync_pill_style(self.btn_collapse_groups, False)
-
-                            self.btn_two_letter_words = ui.button("2-LETTER WORDS", on_click=self.on_toggle_two_letter_words).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_two_letter_words.tooltip("Toggle whether 2-letter words appear in results")
-                            self.btn_clever_mode = ui.button("CLEVER MODE", on_click=self.on_toggle_clever_mode).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_clever_mode.tooltip("Show word combinations that use every available letter exactly.")
-                            self._sync_pill_style(self.btn_group, False)
-                            self._sync_pill_style(self.btn_two_letter_words, self.show_two_letter_words)
-                            self._sync_clever_mode_button()
-
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            self.btn_hide_used = ui.button("HIDE USED", on_click=self.on_toggle_hide_used).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_hide_used.tooltip("Filter out words you have used before")
-                            self.btn_used_only = ui.button("✓ USED", on_click=self.on_toggle_used_only).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_used_only.tooltip("Show only words you have used before")
-                            self._sync_used_filter_controls()
-
-                            self.btn_favorites = ui.button("♥ FAVORITES", on_click=self.on_toggle_favorites_only).props("unelevated dense").classes("babble-pill px-4 h-9 text-xs")
-                            self._sync_favorite_style(False)
-
-                    ui.separator().style("background-color: #C8C8C8;")
-
-                    # Row 4: Contains + In Order + Exact Amount
-                    with ui.column().classes("w-full gap-1"):
-                        self._field_label("CONTAINS", "contains")
-                        with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                            self.inp_contains = ui.input(placeholder="Letters that must appear in the word…", on_change=lambda e: self._set_deferred_field("form_contains", str(e.value or ""))).props("outlined dense").classes("flex-grow babble-input babble-uppercase")
-                            self.inp_contains.on("keydown.enter", lambda _e: self.on_find_words())
-                            self.btn_in_order = ui.button("IN ORDER", on_click=self.on_toggle_in_order).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
-                            self.btn_exact = ui.button("EXACT AMOUNT", on_click=self.on_toggle_exact_amount).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
-                            self._sync_pill_style(self.btn_in_order, False)
-                            self._sync_pill_style(self.btn_exact, False)
-
-                    # Row 5: Starts / Ends / Length / Effect
-                    with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-4 gap-2"):
-                        with ui.column().classes("gap-1"):
-                            self._field_label("STARTS", "starts")
-                            self.inp_starts = ui.input(placeholder="Prefix…", on_change=lambda e: self._set_deferred_field("form_starts", str(e.value or ""))).props("outlined dense").classes("w-full babble-input babble-uppercase")
-                            self.inp_starts.on("keydown.enter", lambda _e: self.on_find_words())
-                        with ui.column().classes("gap-1"):
-                            self._field_label("ENDS", "ends")
-                            self.inp_ends = ui.input(placeholder="Suffix…", on_change=lambda e: self._set_deferred_field("form_ends", str(e.value or ""))).props("outlined dense").classes("w-full babble-input babble-uppercase")
-                            self.inp_ends.on("keydown.enter", lambda _e: self.on_find_words())
-                        with ui.column().classes("gap-1"):
-                            ui.label("LENGTH").classes("babble-field-lbl")
-                            with ui.row().classes("w-full items-center gap-1 no-wrap"):
-                                self.sel_min_len = ui.select(options=self._get_length_options(), value="ALL", on_change=lambda e: self.on_length_change("min", e)).props("outlined dense options-dense").classes("flex-1 min-w-0 babble-input")
-                                self.sel_min_len.tooltip("Minimum length")
-                                ui.label("to").classes("text-xs").style("color: #595959;")
-                                self.sel_max_len = ui.select(options=self._get_length_options(), value="ALL", on_change=lambda e: self.on_length_change("max", e)).props("outlined dense options-dense").classes("flex-1 min-w-0 babble-input")
-                                self.sel_max_len.tooltip("Maximum length")
-                        with ui.column().classes("gap-1"):
-                            ui.label("RESOURCE").classes("babble-field-lbl")
-                            with ui.row().classes("w-full items-center gap-1 no-wrap"):
-                                for effect, label in RESOURCE_FILTER_OPTIONS.items():
-                                    if not effect:
-                                        continue
-                                    self.resource_buttons[effect] = ui.button(label.upper(), on_click=lambda _e, ef=effect: self.on_toggle_resource(ef)).props("unelevated dense no-caps").classes("babble-pill flex-1 min-w-0 px-1 h-9 text-xs")
-                            self.btn_effect_mode = ui.button("MATCH ALL", on_click=self.on_toggle_effect_mode).props("unelevated dense no-caps").classes("babble-pill px-2 h-7 text-xs self-start")
-                            self.btn_effect_mode.tooltip("ALL: harvesters must gather every selected resource. ANY: at least one of them.")
-                            self._sync_resource_controls()
+                    # Primary toggles: kinds + clever mode
+                    with ui.row().classes("w-full items-center gap-1.5 babble-primary-toggles"):
+                        for kind, label in (("TOWER", "TOWERS"), ("HARVESTER", "HARVESTERS"), ("MOD", "MODS")):
+                            self.kind_buttons[kind] = ui.button(label, on_click=lambda _e, k=kind: self.on_toggle_kind(k)).props("unelevated dense no-caps no-wrap").classes("babble-pill px-3 h-9 text-xs")
+                        self._sync_kind_filter_controls()
+                        self.btn_clever_mode = ui.button("CLEVER MODE", on_click=self.on_toggle_clever_mode).props("unelevated dense no-caps no-wrap").classes("babble-pill px-3 h-9 text-xs")
+                        self.btn_clever_mode.tooltip("Show word combinations that use every available letter exactly.")
+                        self._sync_clever_mode_button()
 
                     self.lbl_pending = ui.label("").classes("text-xs font-bold").style("color: #FF5604;")
                     self.lbl_pending.set_visibility(False)
 
-                # Quests Panel
-                self._build_quest_panel()
+                    # Secondary controls: collapsed by default
+                    self.more_options = ui.expansion("MORE OPTIONS", value=False).props("dense dense-toggle switch-toggle-side").classes("w-full babble-more")
+                    with self.more_options, ui.column().classes("w-full gap-3 pt-2"):
+
+                        # Sort, Order, Upgrades
+                        with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
+                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                with ui.column().classes("gap-1"):
+                                    ui.label("SORT BY").classes("babble-field-lbl")
+                                    self.sel_sort = ui.select(options=SORT_MODE_OPTIONS, value=self.sort_mode, on_change=self.on_sort_mode_change).props("outlined dense options-dense").classes("babble-input w-40")
+                                self._sync_sort_mode_button()
+
+                                with ui.column().classes("gap-1"):
+                                    ui.label("ORDER").classes("babble-field-lbl")
+                                    self.sel_order = ui.select(options=["Descending", "Ascending"], value="Descending", on_change=self.on_order_change).props("outlined dense options-dense").classes("babble-input w-40")
+
+                            self.btn_upgrades = ui.button("UPGRADES", on_click=self._open_upgrades_dialog).props("unelevated").classes("babble-pill-blue-dark px-4 h-10")
+                            self.btn_upgrades.tooltip("Configure upgraded letters and tiers")
+                            self._sync_upgrades_button()
+
+                        # Row 3: Mode & Used/Favorites Toggles
+                        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                self.btn_group = ui.button("GROUP BY LENGTH", on_click=self.on_toggle_group).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_collapse_groups = ui.button("COLLAPSE GROUPS", on_click=self.on_toggle_all_groups).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_collapse_groups.tooltip("Collapse or expand all grouped results")
+                                self.btn_collapse_groups.set_visibility(False)
+                                self._sync_pill_style(self.btn_collapse_groups, False)
+
+                                self.btn_two_letter_words = ui.button("2-LETTER WORDS", on_click=self.on_toggle_two_letter_words).props("unelevated dense no-caps").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_two_letter_words.tooltip("Toggle whether 2-letter words appear in results")
+                                self._sync_pill_style(self.btn_group, False)
+                                self._sync_pill_style(self.btn_two_letter_words, self.show_two_letter_words)
+
+                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                self.btn_hide_used = ui.button("HIDE USED", on_click=self.on_toggle_hide_used).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_hide_used.tooltip("Filter out words you have used before")
+                                self.btn_used_only = ui.button("✓ USED", on_click=self.on_toggle_used_only).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_used_only.tooltip("Show only words you have used before")
+                                self._sync_used_filter_controls()
+
+                                self.btn_favorites = ui.button("♥ FAVORITES", on_click=self.on_toggle_favorites_only).props("unelevated dense").classes("babble-pill px-4 h-9 text-xs")
+                                self._sync_favorite_style(False)
+
+                        ui.separator().style("background-color: #C8C8C8;")
+
+                        # Row 4: Contains + In Order + Exact Amount
+                        with ui.column().classes("w-full gap-1"):
+                            self._field_label("CONTAINS", "contains")
+                            with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                                self.inp_contains = ui.input(placeholder="Letters that must appear in the word…", on_change=lambda e: self._set_deferred_field("form_contains", str(e.value or ""))).props("outlined dense").classes("flex-grow babble-input babble-uppercase")
+                                self.inp_contains.on("keydown.enter", lambda _e: self.on_find_words())
+                                self.btn_in_order = ui.button("IN ORDER", on_click=self.on_toggle_in_order).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
+                                self.btn_exact = ui.button("EXACT AMOUNT", on_click=self.on_toggle_exact_amount).props("unelevated dense").classes("babble-pill px-3 h-9 text-xs")
+                                self._sync_pill_style(self.btn_in_order, False)
+                                self._sync_pill_style(self.btn_exact, False)
+
+                        # Row 5: Starts / Ends / Length / Effect
+                        with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-4 gap-2"):
+                            with ui.column().classes("gap-1"):
+                                self._field_label("STARTS", "starts")
+                                self.inp_starts = ui.input(placeholder="Prefix…", on_change=lambda e: self._set_deferred_field("form_starts", str(e.value or ""))).props("outlined dense").classes("w-full babble-input babble-uppercase")
+                                self.inp_starts.on("keydown.enter", lambda _e: self.on_find_words())
+                            with ui.column().classes("gap-1"):
+                                self._field_label("ENDS", "ends")
+                                self.inp_ends = ui.input(placeholder="Suffix…", on_change=lambda e: self._set_deferred_field("form_ends", str(e.value or ""))).props("outlined dense").classes("w-full babble-input babble-uppercase")
+                                self.inp_ends.on("keydown.enter", lambda _e: self.on_find_words())
+                            with ui.column().classes("gap-1"):
+                                ui.label("LENGTH").classes("babble-field-lbl")
+                                with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                                    self.sel_min_len = ui.select(options=self._get_length_options(), value="ALL", on_change=lambda e: self.on_length_change("min", e)).props("outlined dense options-dense").classes("flex-1 min-w-0 babble-input")
+                                    self.sel_min_len.tooltip("Minimum length")
+                                    ui.label("to").classes("text-xs").style("color: #595959;")
+                                    self.sel_max_len = ui.select(options=self._get_length_options(), value="ALL", on_change=lambda e: self.on_length_change("max", e)).props("outlined dense options-dense").classes("flex-1 min-w-0 babble-input")
+                                    self.sel_max_len.tooltip("Maximum length")
+                            with ui.column().classes("gap-1"):
+                                ui.label("RESOURCE").classes("babble-field-lbl")
+                                with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                                    for effect, label in RESOURCE_FILTER_OPTIONS.items():
+                                        if not effect:
+                                            continue
+                                        self.resource_buttons[effect] = ui.button(label.upper(), on_click=lambda _e, ef=effect: self.on_toggle_resource(ef)).props("unelevated dense no-caps").classes("babble-pill flex-1 min-w-0 px-1 h-9 text-xs")
+                                self.btn_effect_mode = ui.button("MATCH ALL", on_click=self.on_toggle_effect_mode).props("unelevated dense no-caps").classes("babble-pill px-2 h-7 text-xs self-start")
+                                self.btn_effect_mode.tooltip("ALL: harvesters must gather every selected resource. ANY: at least one of them.")
+                                self._sync_resource_controls()
+
+                        # Quests Panel
+                        self._build_quest_panel()
 
                 # Results Panel
                 with ui.column().classes("w-full babble-panel gap-2"):
                     with ui.row().classes("w-full items-center justify-between gap-2 pb-1"):
                         ui.label("RESULTS").classes("babble-field-lbl")
                         self.lbl_result_count = ui.label("0 words found").classes("ml-auto text-xs font-bold whitespace-nowrap").style("color: #595959;")
-                    self.stat_filter_container = ui.row().classes("w-full items-center gap-1 flex-wrap")
+                    with ui.expansion("STAT FILTERS", value=False).props("dense dense-toggle switch-toggle-side").classes("w-full babble-more"):
+                        self.stat_filter_container = ui.row().classes("w-full items-center gap-1 flex-wrap pt-1")
                     self._build_stat_filter_controls()
                     ui.separator().style("background-color: #C8C8C8;")
                     self.results_container = ui.column().classes("w-full gap-1.5")
 
+            ui.on("babble_card", self.on_card_event)
+            background_tasks.create(self._restore_view_state(ui.context.client), name="babble-restore-view-state")
             ui.context.client.on_delete(lambda: (self._cancel_pending_stat_filter_search(), self._cancel_pending_clever_search()))
 
             if not is_autoload_started() or DB_LOAD_EVENT.is_set():
