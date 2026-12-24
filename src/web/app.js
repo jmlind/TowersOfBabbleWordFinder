@@ -483,9 +483,14 @@ function definitionUrl(word) {
   return base.includes("{word}") ? base.replaceAll("{word}", enc) : base + enc;
 }
 
+function wordButton(c, cls) {
+  return h("button", { type: "button", class: `word-btn ${cls}`, title: "Use this word: copy it, mark it used and remove its letters from Available Letters", html: c.title,
+    onclick: (e) => { e.stopPropagation(); useWord(c.w); } });
+}
+
 function titleBits(c) {
   const bits = [
-    h("span", { class: "card-word", html: c.title }),
+    wordButton(c, "card-word"),
     h("span", { class: "card-kind", style: `color:${c.color}`, text: `(${c.display})` }),
   ];
   if (c.used) bits.push(h("span", { class: "card-used", title: "Used before", text: "✔" }));
@@ -540,7 +545,7 @@ function comboBox(combo) {
   const words = [];
   combo.words.forEach((c, i) => {
     if (i) words.push(h("span", { class: "combo-plus", text: "+" }));
-    const bits = [h("span", { class: "text-sm bold", html: c.title }), h("span", { class: "text-xs bold", style: `color:${c.color}`, text: `(${c.display})` })];
+    const bits = [wordButton(c, "text-sm bold"), h("span", { class: "text-xs bold", style: `color:${c.color}`, text: `(${c.display})` })];
     if (c.used) bits.push(h("span", { class: "card-used", title: "Used before", text: "✔" }));
     for (const f of c.flags) bits.push(h("span", { class: "qflag", style: `background:${f.bg}`, title: f.title, text: f.text }));
     words.push(h("span", { class: "combo-word" }, bits));

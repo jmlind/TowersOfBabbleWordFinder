@@ -8,6 +8,7 @@ This is a word finder inspired by similar programs for Scrabble, but specificall
 - Combine any of the above
 - Sort words by stats, type, group and filter
 - Save favorite words and find them easily
+- Click a word to use it: it is copied, marked as used, and its letters are removed from your available letters
 
 ## Compiling
 The program is a small web server written in Rust. Install Rust from https://rustup.rs, then run this in the repository folder:

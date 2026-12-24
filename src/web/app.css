@@ -164,6 +164,8 @@ details.more[open] > summary::before { content: "▾"; }
 .card-main { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .card-word { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.word-btn { background: none; border: 0; padding: 0; color: inherit; text-align: left; cursor: pointer; }
+.word-btn:hover { text-decoration: underline; }
 .card-kind { font-size: 14px; font-weight: 700; line-height: 1.25; }
 .card-heart { background: none; border: 0; padding: 0; min-width: 24px; min-height: 24px; font-size: 15px; line-height: 1; cursor: pointer; color: #666666; }
 .card-heart.fav { color: #FF5604; }
